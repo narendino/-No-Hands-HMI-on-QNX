@@ -26,7 +26,7 @@ PI_HOST = "qnxuser@10.0.0.1"
 REMOTE_DUMP = "/tmp/dash_live.amg"
 LOCAL_DUMP = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
                            "_dash_live_local.amg")
-PORT = 8765
+PORT = int(os.environ.get("DASHBOARD_PORT", 8765))
 PIX_THR, MIN_ENERGY = 0.7, 1.5
 BG_FRAMES = 8
 

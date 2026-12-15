@@ -122,6 +122,76 @@ FFT kernel is additionally used in the gesture pipeline for:
 - A descriptive swipe-cadence measurement, logged alongside each trigger but not
   used in the classification decision.
 
+## Design decisions: what was and wasn't used, and why
+
+Every significant "why this and not that" decision made during the project,
+stated explicitly so none of it is left to be inferred:
+
+- **Thermal array (AMG8833), not a camera or mmWave radar.** A camera raises
+  imaging privacy concerns for an always-on in-cabin sensor and needs real
+  compute for vision processing; mmWave needs different hardware entirely.
+  An 8x8 thermal array sees heat, not a picture of anyone, is inexpensive,
+  and was sufficient to separate the four swipe directions (see
+  [paths.png](paths.png), Phase 1). This was a project requirement
+  (`gesture_kit/TASK.md`), not discovered after the fact.
+
+- **Both a rule-based classifier and a trained ML classifier, not just one.**
+  The project's brief explicitly required testing whether ML beats a
+  zero-training baseline rather than assuming it. Both were built, evaluated
+  honestly side by side across 8 independent recording sessions, and the
+  result changed direction more than once as more data was collected (see
+  [RESULTS.md](RESULTS.md) and `results/ml_vs_rule_progression.png`).
+
+- **The rule-based classifier ships in the live demo (`--trigger rule`), not
+  the ML model**, despite the ML model's better offline (LOFO) accuracy
+  (84.4% vs 66.1%). Deployed live, the ML model developed a directional bias
+  the offline evaluation never predicted, traced to training data that only
+  ever showed isolated, cued swipes with full rest before and after — a
+  pattern continuous live use doesn't match. The rule classifier does not
+  have this failure mode. The ML pipeline, its training code, and its
+  results are kept in the repository as a complete, honestly-reported
+  negative deployment result, not removed.
+
+- **The FFT-based filter (`--filter fft`) is an optional alternative, not the
+  default** — the original 3-tap moving-average filter still is. Replaying
+  the same real recording through the actual compiled binary with each
+  filter gave 71 triggers (60 correct) with the moving-average filter versus
+  66 triggers (51 correct) with the FFT filter — no measured improvement on
+  this test, so there was no basis to make it the default. It is kept and
+  exposed as a runtime option because it is a real, working alternative
+  signal path built on the project's own FFT kernel, not because it
+  outperforms the simpler filter.
+
+- **The live gesture pipeline calls `fft_1d_inplace()` directly, in-process —
+  it does not route through the original `fft_server`/`fft_client` message-
+  passing IPC.** That server/client pair is designed to amortize IPC
+  overhead over one large batch job (a 128x128 grid; a real run of it took
+  2.27ms end-to-end). The gesture filter needs a 16-point FFT, 64 times,
+  every 100ms — routing each of those through a multi-millisecond IPC round
+  trip would make real-time 10Hz sampling impossible. The server/client pair
+  is kept, unmodified, and still fully working as its own standalone
+  deliverable; it is not wired into the gesture pipeline because doing so
+  would be the wrong architecture for that workload.
+
+- **`sensor_svc` + `gesture_engine` is a second, additional architecture, not
+  a replacement for `gesture_live`.** It was built to demonstrate a genuine
+  QNX native-IPC use case (one process exclusively owning the I2C sensor,
+  a second process with no hardware access at all pulling frames from it),
+  using the same `name_attach`/`MsgSend`/`MsgReceive`/`MsgReply` pattern as
+  the original `server.c`/`client.c`. It was kept separate from
+  `gesture_live` specifically so it could not regress the already-validated,
+  working single-process pipeline.
+
+- **No QNX flight controller / quadcopter control was built**, despite being
+  explored as an idea. A real flight controller needs an IMU, ESCs, motors,
+  and a physical airframe, none of which exist in this project's hardware
+  (only an AMG8833 sensor and a Raspberry Pi over Ethernet). A Python
+  simulation of a quadcopter's control loop plus an FFT-based vibration
+  filter was prototyped separately (`gesture_kit/tools/quad_fft_*`) to
+  explore whether this project's FFT work generalizes to a different domain,
+  but it runs entirely on the host laptop, not QNX, and is not presented as
+  part of this project's QNX deliverable for that reason.
+
 ## Hardware
 
 - Raspberry Pi 4, QNX Neutrino RTOS SDP 8.0 (aarch64le)
