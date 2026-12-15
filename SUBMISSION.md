@@ -138,7 +138,19 @@ untouched (`fft_kernel.c`, `server.c`, `client.c`). In this submission, that sam
 - Finish wiring `sensor_svc`/`gesture_engine`'s IPC-split architecture as the demo's primary path
   (currently validated working, run alongside the monolithic `gesture_live` for the live dashboard).
 
-## 8. Why this should count as a QNX project, not just an ML demo
+## 8. Evidence, as actual files in this repo
+
+- `media/dashboard_screenshot.png` — the live dashboard UI, connected to the real gesture pipeline.
+- `media/live_heatmap_screenshot.png` — the live AMG8833 thermal feed, mid-session, timestamped.
+- `paths.png` — Phase 1 feasibility plot: real hand-centroid paths per gesture class, proving the
+  raw signal is physically separable before any model existed.
+- `gesture_kit/tools/fft_usage_report.png` — generated from an actual recorded swipe file: per-frame
+  motion energy against real GO cues, raw-vs-FFT-filtered pixel signal, the live cadence value over
+  time, and the frequency spectrum with the filter cutoff marked.
+- `results/ml_vs_rule_progression.png` — the accuracy-vs-sessions graph for the table in section 4,
+  showing the crossover at session 5 and the ML model's lead growing to session 8.
+
+## 9. Why this should count as a QNX project, not just an ML demo
 
 Every piece of this runs as real QNX processes on real QNX SDP 8.0 aarch64 hardware: absolute-
 deadline sampling (`clock_nanosleep(TIMER_ABSTIME)`), a measured sensor-to-decision latency pipeline,
