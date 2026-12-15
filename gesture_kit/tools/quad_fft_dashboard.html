@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Quadcopter + FFT Vibration Filter Demo</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Segoe UI", Arial, sans-serif; color: #e8ecf4;
+    background: radial-gradient(circle at 20% -10%, #1b2340 0%, #0a0d18 55%, #05060c 100%);
+    min-height: 100vh; padding: 20px 28px 60px;
+  }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #8992ab; font-size: 13px; margin-bottom: 18px; }
+  .card {
+    background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 14px; padding: 16px 18px; backdrop-filter: blur(6px);
+    box-shadow: 0 8px 28px rgba(0,0,0,0.35);
+  }
+  .topbar { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+  button {
+    background: linear-gradient(135deg, #5b7cff, #8a5bff); color: white; border: none;
+    padding: 10px 18px; border-radius: 10px; font-size: 14px; font-weight: 600;
+    cursor: pointer; box-shadow: 0 4px 14px rgba(90,110,255,0.35);
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .meta { font-size: 12.5px; color: #9aa3bd; display: flex; gap: 18px; flex-wrap: wrap; }
+  .meta b { color: #d7defa; }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 18px; }
+  .panel h2 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .dot.red { background: #ff5d7a; } .dot.green { background: #3ddc97; }
+  canvas.scene { width: 100%; height: 260px; background: #090c16; border-radius: 10px; display: block; }
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+  .metric { background: rgba(255,255,255,0.04); border-radius: 8px; padding: 8px 10px; text-align: center; }
+  .metric .v { font-size: 17px; font-weight: 700; }
+  .metric .l { font-size: 10.5px; color: #8992ab; margin-top: 2px; }
+  .metric.better .v { color: #3ddc97; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .charts h2 { font-size: 14px; margin: 0 0 8px; color: #cfd5ec; }
+  canvas.chart { width: 100%; height: 220px; background: #090c16; border-radius: 10px; display: block; }
+  .legend { font-size: 11.5px; color: #9aa3bd; margin-top: 6px; display: flex; gap: 16px; }
+  .legend span::before { content: "▬ "; }
+  .legend .raw::before { color: #ff5d7a; }
+  .legend .filt::before { color: #3ddc97; }
+  .legend .ref::before { color: #5b7cff; }
+  .foot { margin-top: 18px; font-size: 12px; color: #6d7591; line-height: 1.6; }
+  .foot code { color: #9aa3bd; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <h1>Quadcopter control: with vs. without the FFT vibration filter</h1>
+      <div class="sub">Real LQR/observer model + real causal block-FFT filter, computed live -- not a canned animation.</div>
+    </div>
+    <button id="rerun">Re-run simulation (new noise seed)</button>
+    <span id="status" class="sub"></span>
+  </div>
+  <div class="card" style="margin-bottom:18px;">
+    <div class="meta" id="meta"></div>
+  </div>
+
+  <div class="card" style="margin-bottom:18px;">
+    <h2 style="font-size:15px;margin:0 0 10px;">Gesture control -- same left/right/up/down vocabulary as the live AMG8833 dashboard</h2>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <button class="ctrl" data-dir="swipe_left">&#8592; swipe_left</button>
+      <button class="ctrl" data-dir="swipe_up">&#8593; swipe_up</button>
+      <button class="ctrl" data-dir="swipe_down">&#8595; swipe_down</button>
+      <button class="ctrl" data-dir="swipe_right">swipe_right &#8594;</button>
+      <button class="ctrl" data-dir="reset" style="background:#333a52;box-shadow:none;">reset target</button>
+      <span style="font-size:12px;color:#8992ab;">keys: ← → ↑ ↓ also work. target offset: <b id="offset-readout">x=0.0 z=0.0</b></span>
+    </div>
+    <div style="font-size:12px;color:#6d7591;margin-top:8px;">
+      Each press re-runs the real simulation with the reference trajectory's X/Z target shifted and
+      watches the controller actually fly there -- it is not a sprite move, the quadcopter's drawn
+      path is the model's real tracked output for the new target.
+    </div>
+  </div>
+
+  <div class="panels">
+    <div class="card panel">
+      <h2><span class="dot red"></span> Without FFT filter -- raw noisy gyro feeds the controller</h2>
+      <canvas class="scene" id="scene-raw"></canvas>
+      <div class="metrics" id="metrics-raw"></div>
+    </div>
+    <div class="card panel">
+      <h2><span class="dot green"></span> With FFT filter -- causal block-FFT low-pass on the gyro channels</h2>
+      <canvas class="scene" id="scene-filt"></canvas>
+      <div class="metrics" id="metrics-filt"></div>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div class="card">
+      <h2>Simulated gyro (roll) channel: raw vs. filtered, first 2s</h2>
+      <canvas class="chart" id="chart-time"></canvas>
+      <div class="legend"><span class="raw">raw (vibration + sensor noise)</span><span class="filt">FFT-filtered</span></div>
+    </div>
+    <div class="card">
+      <h2>Frequency spectrum of that channel (last 4.1s of the run)</h2>
+      <canvas class="chart" id="chart-spec"></canvas>
+      <div class="legend"><span class="raw">raw</span><span class="filt">FFT-filtered</span></div>
+    </div>
+  </div>
+  <div class="charts" style="margin-top:18px;">
+    <div class="card" style="grid-column: 1 / -1;">
+      <h2>Where the filter actually shows up: rotor-1 thrust command (deviation from hover), first 2s</h2>
+      <canvas class="chart" id="chart-motor"></canvas>
+      <div class="legend"><span class="raw">raw -- controller fighting vibration noise</span><span class="filt">filtered -- same controller, clean input</span></div>
+      <div style="font-size:12px;color:#8992ab;margin-top:6px;">
+        Position/trajectory tracking looks almost identical between the two panels above on purpose --
+        the LQR controller's bandwidth is already below the vibration frequency, so it tracks the
+        flight path fine either way. The filter's real effect is here: how hard the motors have to
+        work doing it. That's what the "actuator effort" metric measures.
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:18px;">
+    <h2 style="font-size:15px;margin:0 0 10px;">How the FFT filter actually works, on one real 64-sample window</h2>
+    <div style="font-size:12.5px;color:#9aa3bd;margin-bottom:8px;">
+      This is not a separate illustration -- it's one real window pulled out of the exact same
+      sliding-window array <code>causal_fft_lowpass()</code> builds for every sample of the run,
+      with its FFT exposed instead of only the final smoothed signal.
+    </div>
+    <div class="charts" style="grid-template-columns: 1fr 1fr;">
+      <div>
+        <div class="legend" style="margin-bottom:4px;"><span class="raw">raw window (64 samples)</span><span class="filt">reconstructed after zeroing high bins</span></div>
+        <canvas class="chart" id="chart-example-time" style="height:170px;"></canvas>
+      </div>
+      <div>
+        <div class="legend" style="margin-bottom:4px;">FFT magnitude per bin -- bins right of the dashed line are zeroed</div>
+        <canvas class="chart" id="chart-example-bins" style="height:170px;"></canvas>
+      </div>
+    </div>
+    <div style="font-size:12.5px;color:#9aa3bd;margin-top:8px;" id="example-readout"></div>
+  </div>
+
+  <div class="foot">
+    Model: the user's own real state-feedback quadcopter design (<code>quadsim.py</code> --
+    12-state linear model, LQR gain, Luenberger observer, rotor mixing matrix, actuator saturation)
+    run unmodified from <code>D:\1_notes\Quadcopter_project\...\07_python_reference\quadsim.py</code>.
+    Filter: the same causal block-FFT low-pass scheme as <code>src/fft_filter.c</code> (forward FFT a
+    sliding window, zero the high bins, inverse FFT, keep the latest sample) applied to the
+    simulated gyro/attitude channels before the observer sees them. Both runs share the identical
+    reference trajectory, gains and plant -- the FFT filter is the only difference between them.
+  </div>
+
+<script>
+let data = null;
+let animId = null;
+
+async function loadData() {
+  const r = await fetch('/data');
+  data = await r.json();
+  render();
+  startAnim();
+}
+
+function fmt(x, d=3) { return (typeof x === 'number') ? x.toFixed(d) : x; }
+
+function renderMeta() {
+  document.getElementById('meta').innerHTML = `
+    <div>seed <b>${data.seed}</b></div>
+    <div>hover rotor frequency <b>${fmt(data.f_rotor_hz,1)} Hz</b> (from the model's own mass/thrust params)</div>
+    <div>FFT filter cutoff <b>${fmt(data.cutoff_hz,1)} Hz</b></div>
+    <div>generated <b>${data.generated_at}</b></div>`;
+}
+
+function renderMetrics(elId, m, other, lowerIsBetter) {
+  const rows = [
+    ['trajectory RMSE', m.trajRMSE, other.trajRMSE, 'm'],
+    ['attitude-rate jitter', m.attitudeRateStd, other.attitudeRateStd, 'rad/s'],
+    ['actuator effort', m.actEff, other.actEff, ''],
+    ['saturation', m.satPct, other.satPct, '%'],
+  ];
+  document.getElementById(elId).innerHTML = rows.map(([label, v, ov, unit]) => {
+    const better = v < ov - 1e-9;
+    return `<div class="metric ${better ? 'better' : ''}"><div class="v">${fmt(v,4)}${unit}</div><div class="l">${label}</div></div>`;
+  }).join('');
+}
+
+function render() {
+  renderMeta();
+  renderMetrics('metrics-raw', data.unfiltered.metrics, data.filtered.metrics);
+  renderMetrics('metrics-filt', data.filtered.metrics, data.unfiltered.metrics);
+  drawTimeChart();
+  drawSpectrum();
+  drawMotorChart();
+  drawWorkedExample();
+  const off = data.offset || [0,0,0];
+  document.getElementById('offset-readout').textContent = `x=${off[0].toFixed(1)} z=${off[2].toFixed(1)}`;
+}
+
+// ---------- simple canvas line chart helpers (no external deps) ----------
+function setupCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext('2d');
+  ctx.scale(dpr, dpr);
+  return { ctx, w, h };
+}
+
+function drawLine(ctx, xs, ys, xmin, xmax, ymin, ymax, w, h, pad, color, lw=1.6) {
+  ctx.beginPath();
+  ctx.strokeStyle = color; ctx.lineWidth = lw;
+  for (let i = 0; i < xs.length; i++) {
+    const px = pad + (xs[i]-xmin)/(xmax-xmin || 1) * (w - 2*pad);
+    const py = h - pad - (ys[i]-ymin)/(ymax-ymin || 1) * (h - 2*pad);
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+}
+
+function drawAxes(ctx, w, h, pad) {
+  ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(pad, pad); ctx.lineTo(pad, h-pad); ctx.lineTo(w-pad, h-pad);
+  ctx.stroke();
+}
+
+function drawTimeChart() {
+  const cv = document.getElementById('chart-time');
+  const { ctx, w, h } = setupCanvas(cv);
+  ctx.clearRect(0,0,w,h);
+  const pad = 28;
+  const t = data.signal_preview.t, raw = data.signal_preview.raw_phi_noise, filt = data.signal_preview.filt_phi_noise;
+  const ymin = Math.min(...raw, ...filt), ymax = Math.max(...raw, ...filt);
+  drawAxes(ctx, w, h, pad);
+  drawLine(ctx, t, raw, t[0], t[t.length-1], ymin, ymax, w, h, pad, '#ff5d7a');
+  drawLine(ctx, t, filt, t[0], t[t.length-1], ymin, ymax, w, h, pad, '#3ddc97', 2.0);
+}
+
+function drawBars(ctx, xs, ys, xmin, xmax, ymin, ymax, w, h, pad, color, highlightFrom) {
+  const bw = Math.max(1, (w - 2*pad) / xs.length * 0.7);
+  for (let i = 0; i < xs.length; i++) {
+    const px = pad + (xs[i]-xmin)/(xmax-xmin || 1) * (w - 2*pad);
+    const py = h - pad - (ys[i]-ymin)/(ymax-ymin || 1) * (h - 2*pad);
+    ctx.fillStyle = (highlightFrom !== undefined && i > highlightFrom) ? 'rgba(255,93,122,0.55)' : color;
+    ctx.fillRect(px - bw/2, py, bw, h - pad - py);
+  }
+}
+
+function drawWorkedExample() {
+  const ex = data.worked_example;
+  if (!ex) return;
+  const n = ex.window_raw.length;
+  const xs = Array.from({length:n}, (_,i)=>i);
+
+  const cv1 = document.getElementById('chart-example-time');
+  const { ctx: ctx1, w: w1, h: h1 } = setupCanvas(cv1);
+  ctx1.clearRect(0,0,w1,h1);
+  const pad = 26;
+  const ymin1 = Math.min(...ex.window_raw, ...ex.window_filtered);
+  const ymax1 = Math.max(...ex.window_raw, ...ex.window_filtered);
+  drawAxes(ctx1, w1, h1, pad);
+  drawLine(ctx1, xs, ex.window_raw, 0, n-1, ymin1, ymax1, w1, h1, pad, '#ff5d7a', 1.4);
+  drawLine(ctx1, xs, ex.window_filtered, 0, n-1, ymin1, ymax1, w1, h1, pad, '#3ddc97', 2.2);
+  // highlight the single sample that gets kept (rightmost point)
+  const lastPx = pad + (n-1)/(n-1) * (w1-2*pad);
+  const lastPyRaw = h1 - pad - (ex.window_raw[n-1]-ymin1)/(ymax1-ymin1||1) * (h1-2*pad);
+  const lastPyFilt = h1 - pad - (ex.window_filtered[n-1]-ymin1)/(ymax1-ymin1||1) * (h1-2*pad);
+  ctx1.fillStyle = '#ff5d7a'; ctx1.beginPath(); ctx1.arc(lastPx, lastPyRaw, 4, 0, 7); ctx1.fill();
+  ctx1.fillStyle = '#3ddc97'; ctx1.beginPath(); ctx1.arc(lastPx, lastPyFilt, 4, 0, 7); ctx1.fill();
+
+  const cv2 = document.getElementById('chart-example-bins');
+  const { ctx: ctx2, w: w2, h: h2 } = setupCanvas(cv2);
+  ctx2.clearRect(0,0,w2,h2);
+  const bins = ex.bin_magnitude;
+  const freqs = ex.bin_freq_hz;
+  const bxs = Array.from({length:bins.length}, (_,i)=>i);
+  drawAxes(ctx2, w2, h2, pad);
+  drawBars(ctx2, bxs, bins, 0, bins.length-1, 0, Math.max(...bins), w2, h2, pad, '#3ddc97', ex.cutoff_bin);
+  const cutX = pad + ex.cutoff_bin/(bins.length-1) * (w2-2*pad);
+  ctx2.strokeStyle = 'rgba(255,255,255,0.4)'; ctx2.setLineDash([4,4]);
+  ctx2.beginPath(); ctx2.moveTo(cutX+ (w2-2*pad)/(bins.length-1)*0.5, pad); ctx2.lineTo(cutX+ (w2-2*pad)/(bins.length-1)*0.5, h2-pad); ctx2.stroke();
+  ctx2.setLineDash([]);
+
+  document.getElementById('example-readout').innerHTML =
+    `Window starts 2.0s into the run. Raw sample kept without filtering would be ` +
+    `<b>${ex.kept_sample_raw.toFixed(5)}</b> rad; after zeroing all FFT bins above bin ${ex.cutoff_bin} ` +
+    `(&gt; ${freqs[ex.cutoff_bin].toFixed(1)} Hz) and inverse-transforming, the filtered sample actually ` +
+    `fed to the controller is <b>${ex.kept_sample.toFixed(5)}</b> rad -- a real ` +
+    `${(100*Math.abs(ex.kept_sample_raw-ex.kept_sample)/(Math.abs(ex.kept_sample_raw)||1e-9)).toFixed(0)}% change on this one sample.`;
+}
+
+function drawMotorChart() {
+  const cv = document.getElementById('chart-motor');
+  const { ctx, w, h } = setupCanvas(cv);
+  ctx.clearRect(0,0,w,h);
+  const pad = 28;
+  const t = data.signal_preview.t, raw = data.signal_preview.raw_motor_cmd, filt = data.signal_preview.filt_motor_cmd;
+  const ymin = Math.min(...raw, ...filt), ymax = Math.max(...raw, ...filt);
+  drawAxes(ctx, w, h, pad);
+  drawLine(ctx, t, raw, t[0], t[t.length-1], ymin, ymax, w, h, pad, '#ff5d7a', 1.2);
+  drawLine(ctx, t, filt, t[0], t[t.length-1], ymin, ymax, w, h, pad, '#3ddc97', 2.2);
+}
+
+function drawSpectrum() {
+  const cv = document.getElementById('chart-spec');
+  const { ctx, w, h } = setupCanvas(cv);
+  ctx.clearRect(0,0,w,h);
+  const pad = 28;
+  const f = data.spectrum.freq_hz, raw = data.spectrum.raw_mag, filt = data.spectrum.filt_mag;
+  const fmax = 250;
+  let n = 0; while (n < f.length && f[n] < fmax) n++;
+  const ymax = Math.max(...raw.slice(0,n));
+  drawAxes(ctx, w, h, pad);
+  drawLine(ctx, f.slice(0,n), raw.slice(0,n), 0, fmax, 0, ymax, w, h, pad, '#ff5d7a');
+  drawLine(ctx, f.slice(0,n), filt.slice(0,n), 0, fmax, 0, ymax, w, h, pad, '#3ddc97', 2.0);
+  // mark rotor frequency + cutoff
+  const markX = (fr) => pad + (fr/fmax) * (w - 2*pad);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.setLineDash([4,4]);
+  ctx.beginPath(); ctx.moveTo(markX(data.f_rotor_hz), pad); ctx.lineTo(markX(data.f_rotor_hz), h-pad); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(markX(data.cutoff_hz), pad); ctx.lineTo(markX(data.cutoff_hz), h-pad); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#9aa3bd'; ctx.font = '10px sans-serif';
+  ctx.fillText('rotor', markX(data.f_rotor_hz)+3, pad+10);
+  ctx.fillText('cutoff', markX(data.cutoff_hz)+3, pad+22);
+}
+
+// ---------- quadcopter schematic animation ----------
+function drawQuad(ctx, cx, cy, scale, phi, theta, psi) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(psi);
+  // lean effect from roll/pitch: skew + slight scale, exaggerated for visibility
+  ctx.transform(1, 0, Math.tan(theta*2), 1, 0, 0);
+  ctx.rotate(phi*1.5);
+  const r = 34 * scale;
+  ctx.strokeStyle = '#cfd5ec'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-r,-r); ctx.lineTo(r,r); ctx.moveTo(-r,r); ctx.lineTo(r,-r); ctx.stroke();
+  const rotors = [[-r,-r],[r,-r],[-r,r],[r,r]];
+  for (const [x,y] of rotors) {
+    ctx.beginPath(); ctx.arc(x, y, 9*scale, 0, 2*Math.PI);
+    ctx.fillStyle = 'rgba(91,124,255,0.85)'; ctx.fill();
+  }
+  ctx.beginPath(); ctx.arc(0,0, 6*scale, 0, 2*Math.PI);
+  ctx.fillStyle = '#ff5d7a'; ctx.fill();
+  ctx.restore();
+}
+
+function drawScene(elId, run, color) {
+  const cv = document.getElementById(elId);
+  const { ctx, w, h } = setupCanvas(cv);
+  ctx.clearRect(0,0,w,h);
+  const pad = 20;
+  const xs = run.X, ys = run.Y, refX = data.ref.X, refY = data.ref.Y;
+  const allX = xs.concat(refX), allY = ys.concat(refY);
+  const xmin = Math.min(...allX)-0.3, xmax = Math.max(...allX)+0.3;
+  const ymin = Math.min(...allY)-0.3, ymax = Math.max(...allY)+0.3;
+  const span = Math.max(xmax-xmin, ymax-ymin, 0.5);
+  const midx = (xmin+xmax)/2, midy = (ymin+ymax)/2;
+  const toPx = (x,y) => [w/2 + (x-midx)/span*(w-2*pad), h/2 - (y-midy)/span*(h-2*pad)];
+
+  // reference path (dashed blue)
+  ctx.strokeStyle = 'rgba(91,124,255,0.55)'; ctx.setLineDash([5,4]); ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let i=0;i<refX.length;i++){ const [px,py]=toPx(refX[i],refY[i]); if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);}
+  ctx.stroke(); ctx.setLineDash([]);
+
+  // flown path up to current frame
+  const i1 = window.animIdx || 0;
+  ctx.strokeStyle = color; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i=0;i<=i1;i++){ const [px,py]=toPx(xs[i],ys[i]); if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);}
+  ctx.stroke();
+
+  const idx = Math.min(i1, xs.length-1);
+  const [px,py] = toPx(xs[idx], ys[idx]);
+  const z = run.Z[idx];
+  drawQuad(ctx, px, py, 0.75 + Math.min(z,4)*0.06, run.phi[idx], run.theta[idx], 0);
+
+  ctx.fillStyle = '#9aa3bd'; ctx.font = '11px sans-serif';
+  ctx.fillText(`alt ${z.toFixed(2)}m  roll ${(run.phi[idx]*57.3).toFixed(1)}°  pitch ${(run.theta[idx]*57.3).toFixed(1)}°`, 8, h-8);
+}
+
+function startAnim() {
+  if (animId) cancelAnimationFrame(animId);
+  let idx = 0;
+  const n = data.unfiltered.X.length;
+  let last = performance.now();
+  function step(now) {
+    if (now - last > 40) { idx = (idx + 1) % n; last = now; }
+    window.animIdx = idx;
+    drawScene('scene-raw', data.unfiltered, '#ff5d7a');
+    drawScene('scene-filt', data.filtered, '#3ddc97');
+    animId = requestAnimationFrame(step);
+  }
+  animId = requestAnimationFrame(step);
+}
+
+document.getElementById('rerun').addEventListener('click', async () => {
+  const btn = document.getElementById('rerun');
+  const status = document.getElementById('status');
+  btn.disabled = true; status.textContent = 'running simulation on the laptop...';
+  try {
+    const r = await fetch('/simulate');
+    data = await r.json();
+    if (data.error) { status.textContent = 'error: ' + data.error; }
+    else { status.textContent = 'done.'; render(); }
+  } catch (e) { status.textContent = 'request failed: ' + e; }
+  btn.disabled = false;
+});
+
+window.addEventListener('resize', () => { if (data) { drawTimeChart(); drawSpectrum(); drawMotorChart(); drawWorkedExample(); } });
+
+async function sendControl(dir) {
+  const status = document.getElementById('status');
+  document.querySelectorAll('.ctrl').forEach(b => b.disabled = true);
+  status.textContent = `${dir}: re-simulating with new target...`;
+  try {
+    const r = await fetch('/control?dir=' + encodeURIComponent(dir));
+    const d = await r.json();
+    if (d.error) { status.textContent = 'error: ' + d.error; }
+    else { data = d; render(); status.textContent = 'done.'; }
+  } catch (e) { status.textContent = 'request failed: ' + e; }
+  document.querySelectorAll('.ctrl').forEach(b => b.disabled = false);
+}
+
+document.querySelectorAll('.ctrl').forEach(btn => {
+  btn.addEventListener('click', () => sendControl(btn.dataset.dir));
+});
+document.addEventListener('keydown', (e) => {
+  const map = {ArrowLeft:'swipe_left', ArrowRight:'swipe_right', ArrowUp:'swipe_up', ArrowDown:'swipe_down'};
+  if (map[e.key]) { e.preventDefault(); sendControl(map[e.key]); }
+});
+
+loadData();
+</script>
+</body>
+</html>

@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>In-Cabin Gesture Dashboard</title>
+<style>
+  :root {
+    --bg: #0b0d12;
+    --panel: #12151c;
+    --accent: #4fd1ff;
+    --accent2: #ff6b6b;
+    --text: #e8ecf4;
+    --dim: #7a8296;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden;
+    background:
+      radial-gradient(1100px 650px at 18% -10%, rgba(79,209,255,0.10), transparent 60%),
+      radial-gradient(900px 600px at 100% 110%, rgba(124,92,255,0.10), transparent 60%),
+      var(--bg);
+  }
+  #stage {
+    position: relative; width: 100vw; height: 100vh;
+    display: flex; flex-direction: column;
+  }
+  #status-bar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 14px 28px; font-size: 13px; color: var(--dim); letter-spacing: 0.04em;
+    z-index: 10;
+  }
+  #status-bar .dot {
+    display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+    background: #555; margin-right: 8px; transition: background 0.2s;
+  }
+  #status-bar .dot.live { background: #3ddc84; box-shadow: 0 0 8px #3ddc84; }
+  #status-bar .dot.calib { background: #ffb020; }
+  #carousel-viewport {
+    flex: 1; position: relative; overflow: hidden;
+  }
+  #carousel {
+    position: absolute; top: 0; left: 0; height: 100%;
+    display: flex;
+    transition: transform 0.45s cubic-bezier(.2,.8,.2,1);
+    will-change: transform;
+  }
+  .panel {
+    width: 100vw; height: 100%; flex-shrink: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .panel h1 { font-size: 22px; font-weight: 600; letter-spacing: 0.02em; margin: 0 0 28px; color: var(--dim); text-transform: uppercase; }
+
+  .card {
+    background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.01));
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 28px;
+    padding: 40px 56px;
+    box-shadow: 0 30px 80px -30px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.06);
+    display: flex; flex-direction: column; align-items: center;
+  }
+
+  /* ---- up/down hint chips (reused on every panel) ---- */
+  .axis-hint {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    font-size: 11px; letter-spacing: 0.08em; color: var(--dim); text-transform: uppercase;
+    display: flex; align-items: center; gap: 6px; opacity: 0.75;
+  }
+  .axis-hint.top { top: 54px; }
+  .axis-hint.bottom { bottom: 60px; }
+
+  /* ---- Music panel ---- */
+  .album-art {
+    width: 220px; height: 220px; border-radius: 20px; margin-bottom: 24px;
+    background: linear-gradient(135deg, #4fd1ff, #7c5cff 60%, #ff6b6b);
+    box-shadow: 0 20px 60px -10px rgba(79,209,255,0.35);
+  }
+  .track-title { font-size: 28px; font-weight: 700; }
+  .track-artist { font-size: 16px; color: var(--dim); margin-top: 6px; margin-bottom: 26px; }
+  .transport { display: flex; gap: 28px; align-items: center; margin-bottom: 20px; }
+  .transport button {
+    background: none; border: none; color: var(--text); font-size: 26px; cursor: pointer;
+    width: 54px; height: 54px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  }
+  .transport button.play { background: var(--accent); color: #05131a; font-size: 24px; width: 64px; height: 64px; }
+  .progress { width: 320px; height: 4px; border-radius: 2px; background: #262b36; overflow: hidden; }
+  .progress-fill { width: 38%; height: 100%; background: var(--accent); }
+  .vol-row { display: flex; align-items: center; gap: 12px; margin-top: 26px; width: 320px; }
+  .vol-icon { font-size: 18px; }
+  .vol-track { flex: 1; height: 6px; border-radius: 3px; background: #262b36; overflow: hidden; }
+  .vol-fill { height: 100%; width: 60%; background: var(--accent); transition: width 0.3s ease; }
+  .vol-pct { font-size: 13px; color: var(--dim); width: 38px; text-align: right; }
+
+  /* ---- Nav panel ---- */
+  .map-box {
+    width: 340px; height: 240px; border-radius: 16px; background: #0e2a1f;
+    position: relative; overflow: hidden; margin-bottom: 20px;
+    border: 1px solid #1d3b2d;
+  }
+  .map-route {
+    position: absolute; left: 30px; top: 190px; width: 280px; height: 160px;
+  }
+  .nav-eta { font-size: 42px; font-weight: 700; color: var(--accent); }
+  .nav-sub { color: var(--dim); font-size: 15px; margin-top: 6px; }
+  .nav-next { margin-top: 24px; font-size: 16px; display: flex; align-items: center; gap: 10px; }
+  .turn-arrow { font-size: 22px; color: var(--accent); }
+  .map-route { transition: transform 0.35s ease; transform-origin: 50% 50%; }
+  .nav-zoom-label { margin-top: 14px; font-size: 12px; color: var(--dim); letter-spacing: 0.05em; }
+
+  /* ---- Climate panel ---- */
+  .climate-row { display: flex; gap: 70px; align-items: center; }
+  .dial { text-align: center; }
+  .dial-temp { font-size: 54px; font-weight: 700; }
+  .dial-label { color: var(--dim); font-size: 14px; margin-top: 6px; }
+  .fan-bars { display: flex; gap: 6px; align-items: flex-end; height: 40px; margin-top: 14px; justify-content: center; }
+  .fan-bars div { width: 8px; background: var(--accent); border-radius: 2px; }
+
+  /* ---- Phone panel ---- */
+  .contact-list { width: 320px; max-height: 260px; overflow: hidden; }
+  .contact {
+    display: flex; align-items: center; gap: 14px; padding: 12px 6px;
+    border-bottom: 1px solid #1c212b; border-radius: 10px; opacity: 0.5;
+    transition: opacity 0.2s, background 0.2s;
+  }
+  .contact.sel { opacity: 1; background: rgba(79,209,255,0.08); }
+  .avatar {
+    width: 40px; height: 40px; border-radius: 50%; background: #2a3140;
+    display: flex; align-items: center; justify-content: center; font-weight: 700; color: var(--accent);
+  }
+  .call-btn {
+    margin-top: 24px; background: #3ddc84; color: #06221a; border: none; border-radius: 30px;
+    padding: 14px 40px; font-size: 16px; font-weight: 600; cursor: pointer;
+  }
+
+  #dots { display: flex; gap: 10px; justify-content: center; padding-bottom: 22px; }
+  #dots div { width: 8px; height: 8px; border-radius: 50%; background: #2a3140; transition: background 0.3s, transform 0.3s; }
+  #dots div.active { background: var(--accent); transform: scale(1.3); }
+
+  #hand-indicator {
+    position: fixed; bottom: 24px; right: 28px; font-size: 12px; color: var(--dim);
+    display: flex; align-items: center; gap: 8px;
+  }
+  #hand-dot {
+    width: 10px; height: 10px; border-radius: 50%; background: #2a3140; transition: background 0.15s;
+  }
+  #hand-dot.active { background: var(--accent2); box-shadow: 0 0 10px var(--accent2); }
+
+  #gesture-flash {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%) scale(0.6);
+    font-size: 64px; font-weight: 800; color: var(--accent); opacity: 0;
+    pointer-events: none; text-transform: uppercase; letter-spacing: 0.05em;
+    text-shadow: 0 0 40px rgba(79,209,255,0.6);
+    transition: opacity 0.25s, transform 0.25s;
+  }
+  #gesture-flash.show { opacity: 0.9; transform: translate(-50%,-50%) scale(1); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="status-bar">
+    <div><span class="dot" id="conn-dot"></span><span id="conn-text">connecting...</span></div>
+    <div>IN-CABIN GESTURE DASHBOARD</div>
+    <div></div>
+  </div>
+
+  <div id="carousel-viewport">
+    <div id="carousel">
+
+      <div class="panel" data-name="music">
+        <h1>Now Playing</h1>
+        <div class="card">
+          <div class="album-art"></div>
+          <div class="track-title">Night Drive</div>
+          <div class="track-artist">Synth Horizon</div>
+          <div class="progress"><div class="progress-fill"></div></div>
+          <div class="transport" style="margin-top:22px;">
+            <button>&#9664;&#9664;</button>
+            <button class="play">&#9654;</button>
+            <button>&#9654;&#9654;</button>
+          </div>
+          <div class="vol-row">
+            <span class="vol-icon">&#128266;</span>
+            <div class="vol-track"><div class="vol-fill" id="vol-fill"></div></div>
+            <span class="vol-pct" id="vol-pct">60%</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" data-name="nav">
+        <h1>Navigation</h1>
+        <div class="card">
+          <div class="map-box">
+            <svg class="map-route" id="map-svg" viewBox="0 0 280 160">
+              <polyline points="10,150 90,120 120,60 220,30" fill="none" stroke="#4fd1ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="10" cy="150" r="6" fill="#3ddc84"/>
+              <circle cx="220" cy="30" r="6" fill="#ff6b6b"/>
+            </svg>
+          </div>
+          <div class="nav-eta">12 min</div>
+          <div class="nav-sub">4.6 km &middot; via Main St</div>
+          <div class="nav-next"><span class="turn-arrow">&#8599;</span> Turn right in 400m onto Elm Ave</div>
+          <div class="nav-zoom-label">zoom <span id="zoom-val">100%</span></div>
+        </div>
+      </div>
+
+      <div class="panel" data-name="climate">
+        <h1>Climate</h1>
+        <div class="card">
+          <div class="climate-row">
+            <div class="dial">
+              <div class="dial-temp">21&deg;</div>
+              <div class="dial-label">DRIVER</div>
+            </div>
+            <div class="dial">
+              <div class="dial-temp">22&deg;</div>
+              <div class="dial-label">PASSENGER</div>
+            </div>
+          </div>
+          <div class="fan-bars" id="fan-bars"></div>
+          <div class="dial-label" style="margin-top:8px;">FAN SPEED &middot; <span id="fan-level">3</span>/5</div>
+        </div>
+      </div>
+
+      <div class="panel" data-name="phone">
+        <h1>Phone</h1>
+        <div class="card">
+          <div class="contact-list" id="contact-list">
+            <div class="contact"><div class="avatar">A</div><div>Alex Rivera</div></div>
+            <div class="contact"><div class="avatar">M</div><div>Mina Park</div></div>
+            <div class="contact"><div class="avatar">J</div><div>Jordan Lee</div></div>
+            <div class="contact"><div class="avatar">S</div><div>Sam Osei</div></div>
+            <div class="contact"><div class="avatar">R</div><div>Rhea Kapoor</div></div>
+          </div>
+          <button class="call-btn">Call <span id="contact-sel">Alex Rivera</span></button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div id="dots"></div>
+  <div class="axis-hint top">&#9650; swipe up</div>
+  <div class="axis-hint bottom">&#9660; swipe down</div>
+</div>
+
+<div id="gesture-flash"></div>
+
+<script>
+const PANELS = ["music", "nav", "climate", "phone"];
+let current = 0;
+const viewport = document.getElementById("carousel-viewport");
+const carousel = document.getElementById("carousel");
+const dotsEl = document.getElementById("dots");
+PANELS.forEach(() => dotsEl.appendChild(document.createElement("div")));
+
+const fanBars = document.getElementById("fan-bars");
+[14, 22, 30, 22, 14].forEach(h => {
+  const b = document.createElement("div");
+  b.style.height = h + "px";
+  fanBars.appendChild(b);
+});
+
+function render() {
+  const w = viewport.clientWidth;
+  carousel.style.transform = `translateX(${-current * w}px)`;
+  [...dotsEl.children].forEach((d, i) => d.classList.toggle("active", i === current));
+}
+render();
+window.addEventListener("resize", render);
+
+function flashGesture(label) {
+  const el = document.getElementById("gesture-flash");
+  el.textContent = label.replace("swipe_", "").replace("_", " ");
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 450);
+}
+
+let volume = 60, fanLevel = 3, zoom = 100, contactIdx = 0;
+const CONTACTS = ["Alex Rivera", "Mina Park", "Jordan Lee", "Sam Osei", "Rhea Kapoor"];
+
+function renderMusic() {
+  document.getElementById("vol-fill").style.width = volume + "%";
+  document.getElementById("vol-pct").textContent = volume + "%";
+}
+function renderClimate() {
+  document.getElementById("fan-level").textContent = fanLevel;
+  [...fanBars.children].forEach((b, i) => b.style.opacity = i < fanLevel ? 1 : 0.25);
+}
+function renderNav() {
+  document.getElementById("zoom-val").textContent = zoom + "%";
+  document.getElementById("map-svg").style.transform = `scale(${zoom / 100})`;
+}
+function renderPhone() {
+  document.getElementById("contact-sel").textContent = CONTACTS[contactIdx];
+  [...document.getElementById("contact-list").children].forEach((c, i) =>
+    c.classList.toggle("sel", i === contactIdx));
+}
+
+function applyGesture(label) {
+  flashGesture(label);
+  const panel = PANELS[current];
+  if (label === "swipe_left")       current = Math.min(current + 1, PANELS.length - 1);
+  else if (label === "swipe_right") current = Math.max(current - 1, 0);
+  else if (label === "swipe_up" || label === "swipe_down") {
+    const dir = label === "swipe_up" ? 1 : -1;
+    if (panel === "music")        { volume = Math.max(0, Math.min(100, volume + dir * 10)); renderMusic(); }
+    else if (panel === "climate") { fanLevel = Math.max(0, Math.min(5, fanLevel + dir)); renderClimate(); }
+    else if (panel === "nav")     { zoom = Math.max(60, Math.min(160, zoom + dir * 20)); renderNav(); }
+    else if (panel === "phone")   { contactIdx = Math.max(0, Math.min(CONTACTS.length - 1, contactIdx - dir)); renderPhone(); }
+  }
+  render();
+}
+renderMusic(); renderClimate(); renderNav(); renderPhone();
+
+const connDot = document.getElementById("conn-dot");
+const connText = document.getElementById("conn-text");
+
+const es = new EventSource("/events");
+es.onopen = () => { connText.textContent = "connected"; };
+es.onerror = () => { connDot.className = "dot"; connText.textContent = "reconnecting..."; };
+
+es.onmessage = (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.type === "status") {
+    connText.textContent = msg.text;
+    connDot.className = "dot " + (msg.text === "tracking" ? "live" : msg.text === "calibrating" ? "calib" : "");
+  } else if (msg.type === "gesture") {
+    applyGesture(msg.label);
+  }
+};
+</script>
+</body>
+</html>

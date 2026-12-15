@@ -1,0 +1,10 @@
+# ---- add to the project Makefile (Momentics) ---------------------------------
+# 1) after THERMAL_SRCS:
+RECORD_SRCS = src/record_main.c src/thermal.c src/amg8833.c
+RECORD_OBJS = $(addprefix $(OUTPUT_DIR)/,$(addsuffix .o, $(basename $(RECORD_SRCS))))
+RECORD_TARGET = $(OUTPUT_DIR)/amg_record
+# 2) with the other linking rules (the line under the target starts with a TAB):
+$(RECORD_TARGET): $(RECORD_OBJS)
+	$(LD) -o $(RECORD_TARGET) $(LDFLAGS_all) $(LDFLAGS) $(RECORD_OBJS) $(LIBS_all) $(LIBS)
+# 3) change:  all: $(SERVER_TARGET) $(CLIENT_TARGET) $(THERMAL_TARGET) $(RECORD_TARGET)
+# 4) change the -include line to also list $(RECORD_OBJS:%.o=%.d)

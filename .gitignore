@@ -1,0 +1,23 @@
+# Build artifacts
+build/
+*.o
+*.d
+*.elf
+*.core
+fft_thermal.core
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Scratch / debug output not part of the deliverable
+_to_delete/
+NUL
+_dash_live_local.amg
+rec_debug_live_test.amg
+*.log
+
+# IDE/editor
+.vscode/
+.claude/
